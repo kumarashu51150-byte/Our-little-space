@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Our Little Space</title>
+<style>
+:root{--pink:#f7c9d8;--deep:#b84e78;--pale:#fff5f8;--ink:#342832;--muted:#806f78}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(135deg,#fff,#fff1f6);font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);min-height:100vh}
+main{max-width:900px;margin:28px auto;padding:16px}.card{background:#fff;border:1px solid #f2dce5;border-radius:22px;box-shadow:0 12px 36px #b84e7812;overflow:hidden}
+header{padding:20px 24px;background:var(--pale);border-bottom:1px solid #f2dce5;display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{font-size:22px;margin:0;color:var(--deep)}.sub{font-size:12px;color:var(--muted)}.body{padding:20px}
+input,button{font:inherit;border-radius:12px;padding:11px 13px;border:1px solid #e8ccd8}input{width:100%;margin:6px 0 12px}button{cursor:pointer;background:var(--deep);color:white;border:0;font-weight:600}button.secondary{background:#f9e5ed;color:#71354d}button:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.hidden{display:none!important}
+#messages{height:48vh;min-height:260px;overflow:auto;background:#fffafd;border:1px solid #f3e0e8;border-radius:16px;padding:12px}
+.msg{max-width:82%;padding:10px 13px;margin:8px 0;border-radius:15px;background:#f8e8ef;overflow-wrap:anywhere}.mine{margin-left:auto;background:#f4cddd}.who{font-size:11px;color:#765b68;margin-bottom:3px}.msg img{max-width:100%;border-radius:10px;display:block}.msg audio{max-width:100%}
+#composer{display:flex;gap:8px;margin-top:12px}#composer input{margin:0;flex:1}#composer button{flex:0 0 auto}
+#status{font-size:12px;color:var(--muted);margin-top:8px}.callbox{background:#fff6fa;border:1px solid #f2dce5;padding:12px;border-radius:16px;margin-top:14px}
+video{width:48%;max-height:220px;background:#211b20;border-radius:12px;object-fit:cover}a{color:var(--deep)}.small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body><main><section class="card">
+<header><div><h1>♡ Our Little Space</h1><div class="sub">A shared space for two authorised accounts</div></div><button id="logout" class="secondary hidden">Sign out</button></header>
+<div class="body">
+<section id="login">
+<h2>Welcome</h2><p class="small">Sign in with the account created for you by the site owner.</p>
+<label>Email</label><input id="email" type="email" autocomplete="username" placeholder="Account email">
+<label>Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Password">
+<button id="signin">Sign in</button><div id="loginError" class="small"></div>
+</section>
+<section id="chat" class="hidden">
+<div class="row"><div><b id="hello"></b><div class="small">Private room · authorised members only</div></div><div style="text-align:right"><span class="small" id="connection">Connecting…</span></div></div>
+<div id="messages" aria-live="polite"></div>
+<div id="composer"><input id="text" placeholder="Write a message…" maxlength="3000"><button id="send">Send</button></div>
+<div class="row" style="margin-top:9px">
+<label class="secondary" style="display:block;text-align:center;padding:10px;border-radius:12px;cursor:pointer">Share image<input id="image" type="file" accept="image/*" hidden></label>
+<button id="record" class="secondary">🎙 Record voice note</button>
+<button id="call" class="secondary">Start video call</button>
+</div>
+<div id="callbox" class="callbox hidden">
+<div class="row"><b>Video call</b><button id="hangup" class="secondary">End call</button></div>
+<div class="row"><video id="localVideo" autoplay muted playsinline></video><video id="remoteVideo" autoplay playsinline></video></div>
+<div class="small" id="callStatus">Waiting for connection…</div>
+</div>
+<div id="status"></div>
+</section>
+</div></section><p class="small">Use only with the other person's consent. Do not share passwords. This site is not an emergency communication service.</p></main>
+
+<!-- Firebase compat SDKs. Configure your own Firebase project before use. -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
+<script>
+/* Replace every value below with your Firebase web-app config. */
+const firebaseConfig = {
+  apiKey: "PASTE_API_KEY",
+  authDomain: "PASTE_PROJECT.firebaseapp.com",
+  projectId: "PASTE_PROJECT_ID",
+  storageBucket: "PASTE_PROJECT.appspot.com",
+  messagingSenderId: "PASTE_SENDER_ID",
+  appId: "PASTE_APP_ID"
+};
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth(), db=firebase.firestore(), storage=firebase.storage();
+const $=id=>document.getElementById(id);
+let user=null, roomUnsub=null, callUnsub=[], pc=null, localStream=null, recorder=null, chunks=[];
+const room="two-person-room";
+const rtcConfig={iceServers:[{urls:"stun:stun.l.google.com:19302"}]}; // Add a TURN service for reliable calls across restrictive networks.
+
+function show(el,on){$(el).classList.toggle("hidden",!on)}
+$("signin").onclick=async()=>{
+  $("loginError").textContent="";
+  try{await auth.signInWithEmailAndPassword($("email").value.trim(),$("password").value)}
+  catch(e){$("loginError").textContent="Sign-in failed. Check the account details or ask the project owner."}
+};
+$("logout").onclick=()=>auth.signOut();
+auth.onAuthStateChanged(async u=>{
+  user=u; const ok=!!u; show("login",!ok);show("chat",ok);show("logout",ok);
+  if(!ok){if(roomUnsub)roomUnsub();stopCall();return}
+  // Rules below restrict access to two explicitly listed Firebase UIDs.
+  $("hello").textContent="Welcome, "+(u.email||"member");
+  $("connection").textContent="Signed in";
+  listenMessages();
+});
+function listenMessages(){
+ if(roomUnsub)roomUnsub();
+ roomUnsub=db.collection("rooms").doc(room).collection("messages").orderBy("createdAt","asc").limitToLast(150)
+ .onSnapshot(s=>{const box=$("messages");box.innerHTML="";s.forEach(d=>renderMessage(d.data()));box.scrollTop=box.scrollHeight},e=>$("status").textContent="Message connection error: "+e.message);
+}
+function renderMessage(m){
+ const d=document.createElement("div");d.className="msg"+(m.uid===user.uid?" mine":"");
+ const who=document.createElement("div");who.className="who";who.textContent=m.name||"Member";d.append(who);
+ if(m.kind==="image"){const im=document.createElement("img");im.src=m.url;im.alt="Shared image";d.append(im)}
+ else if(m.kind==="audio"){const a=document.createElement("audio");a.controls=true;a.src=m.url;d.append(a)}
+ else {const t=document.createElement("div");t.textContent=m.text||"";d.append(t)}
+ $("messages").append(d);
+}
+async function addMessage(data){await db.collection("rooms").doc(room).collection("messages").add({...data,uid:user.uid,name:user.email,createdAt:firebase.firestore.FieldValue.serverTimestamp()})}
+$("send").onclick=async()=>{const v=$("text").value.trim();if(!v)return;try{await addMessage({kind:"text",text:v});$("text").value=""}catch(e){$("status").textContent="Could not send message."}};
+$("text").addEventListener("keydown",e=>{if(e.key==="Enter")$("send").click()});
+$("image").onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;if(!f.type.startsWith("image/")||f.size>5*1024*1024){$("status").textContent="Choose an image under 5 MB.";return}
+ try{const ref=storage.ref(`roomUploads/${user.uid}/${Date.now()}-${f.name.replace(/[^a-z0-9._-]/gi,"_")}`);await ref.put(f);await addMessage({kind:"image",url:await ref.getDownloadURL()})}
+ catch(err){$("status").textContent="Image upload failed. Check Storage setup and rules."}e.target.value="";
+};
+$("record").onclick=async()=>{
+ try{
+  if(recorder&&recorder.state==="recording"){recorder.stop();$("record").textContent="🎙 Record voice note";return}
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];
+  recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  recorder.onstop=async()=>{stream.getTracks().forEach(t=>t.stop());const blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});
+   if(blob.size>8*1024*1024){$("status").textContent="Voice note is too large (8 MB max).";return}
+   try{const ref=storage.ref(`roomUploads/${user.uid}/${Date.now()}-voice.webm`);await ref.put(blob);await addMessage({kind:"audio",url:await ref.getDownloadURL()})}catch(e){$("status").textContent="Voice upload failed."}};
+  recorder.start();$("record").textContent="■ Stop & send voice note";
+ }catch(e){$("status").textContent="Microphone permission is needed to record."}
+};
+async function addCandidate(collection,side,candidate){if(candidate)await db.collection("rooms").doc(room).collection("calls").doc("active").collection(collection).add({side,candidate:candidate.toJSON()})}
+async function startCall(){
+ $("callbox").classList.remove("hidden");$("callStatus").textContent="Requesting camera and microphone…";
+ localStream=await navigator.mediaDevices.getUserMedia({video:true,audio:true});
+ $("localVideo").srcObject=localStream;pc=new RTCPeerConnection(rtcConfig);
+ localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+ pc.ontrack=e=>{$("remoteVideo").srcObject=e.streams[0]};
+ pc.onicecandidate=e=>addCandidate("callerCandidates","caller",e.candidate);
+ const callRef=db.collection("rooms").doc(room).collection("calls").doc("active");
+ const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+ await callRef.set({offer:{type:offer.type,sdp:offer.sdp},createdBy:user.uid,state:"ringing"});
+ callUnsub.push(callRef.onSnapshot(async snap=>{const data=snap.data();if(data&&data.answer&&!pc.currentRemoteDescription)await pc.setRemoteDescription(new RTCSessionDescription(data.answer))}));
+ callUnsub.push(callRef.collection("calleeCandidates").onSnapshot(s=>s.docChanges().forEach(c=>{if(c.type==="added")pc.addIceCandidate(new RTCIceCandidate(c.doc.data().candidate)).catch(()=>{})})));
+ pc.onconnectionstatechange=()=>$("callStatus").textContent="Call status: "+pc.connectionState;
+}
+async function answerCall(){
+ const callRef=db.collection("rooms").doc(room).collection("calls").doc("active"), snap=await callRef.get(),data=snap.data();
+ if(!data||!data.offer)throw Error("No incoming call found.");
+ $("callbox").classList.remove("hidden");localStream=await navigator.mediaDevices.getUserMedia({video:true,audio:true});
+ $("localVideo").srcObject=localStream;pc=new RTCPeerConnection(rtcConfig);localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+ pc.ontrack=e=>$("remoteVideo").srcObject=e.streams[0];
+ pc.onicecandidate=e=>addCandidate("calleeCandidates","callee",e.candidate);
+ await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+ const answer=await pc.createAnswer();await pc.setLocalDescription(answer);await callRef.update({answer:{type:answer.type,sdp:answer.sdp},state:"answered"});
+ callUnsub.push(callRef.collection("callerCandidates").onSnapshot(s=>s.docChanges().forEach(c=>{if(c.type==="added")pc.addIceCandidate(new RTCIceCandidate(c.doc.data().candidate)).catch(()=>{})})));
+ pc.onconnectionstatechange=()=>$("callStatus").textContent="Call status: "+pc.connectionState;
+}
+$("call").onclick=async()=>{try{const ref=db.collection("rooms").doc(room).collection("calls").doc("active"),s=await ref.get();if(s.exists&&s.data().offer&&!s.data().answer&&s.data().createdBy!==user.uid){await answerCall()}else{await startCall()}}catch(e){$("callStatus").textContent="Could not start/join call: "+e.message}};
+$("hangup").onclick=stopCall;
+function stopCall(){callUnsub.forEach(f=>f());callUnsub=[];if(pc){pc.close();pc=null}if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null}$("localVideo").srcObject=null;$("remoteVideo").srcObject=null;show("callbox",false)}
+</script></body></html>
